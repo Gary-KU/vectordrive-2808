@@ -4,6 +4,10 @@
 
 [**下载 Windows 上位机与固件**](https://github.com/Gary-KU/vectordrive-2808/releases/latest) · [**实板性能报告**](docs/PERFORMANCE_20261102.md) · [上位机说明](docs/CAN_WORKBENCH.md) · [CAN 协议](docs/CAN_PROTOCOL.md) · [固件构建](FIRMWARE_GUIDE.md)
 
+## 2808 CAN 错峰联测
+
+[ID 3／ID 7 固件、500 Hz 合帧与台架曲线](docs/bench/2026-12-05-2808-can-phase/README.md)
+
 ## 最新排查：短脉冲跟随与调度修复
 
 原固件 / 原 PI / 原保护不变，12 次 0.22 s 短脉冲复测中，±100 mA 平均反馈为 **+99.98 / −100.15 mA**。同时修复 Windows 粗时钟问题，指令发送间隔中位从约 **16.3 ms 降至 10.2～10.5 ms**；上位机现在明确提示转速报文超量程。
