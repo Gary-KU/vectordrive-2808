@@ -22,7 +22,7 @@ typedef struct {
     AppCommandSource source;
     uint32_t request_tag, received_ms;
 } Command;
-typedef struct { float angle, velocity, pll_angle; uint32_t time_us; bool valid; } Encoder;
+typedef struct { float angle, raw_angle, velocity, pll_angle; uint32_t time_us; bool valid; } Encoder;
 
 static FocController motor;
 static AppStatus status;
@@ -526,7 +526,8 @@ void App_OnAdcSample(uint16_t u, uint16_t w)
     in.mechanical_velocity_rad_s = status.sensor_valid ? encoder.velocity : 0.0f;
     in.mechanical_angle_rad = status.sensor_valid ? Foc_WrapAngle(encoder.angle +
         encoder.velocity * ((float)age * 0.000001f)) : 0.0f;
-    status.angle_rad = encoder.angle; status.velocity_rad_s = encoder.velocity;
+    status.angle_rad = encoder.angle; status.raw_angle_rad = encoder.raw_angle;
+    status.velocity_rad_s = encoder.velocity;
     if (command_pending) {
         const Command next = command;
         command_pending = false;
@@ -627,6 +628,7 @@ static void poll_encoder(uint32_t now)
     if (Board_ReadEncoder(&raw) && isfinite(raw)) {
         /* Timestamp after transaction; interrupted I2C does not masquerade as fresh data. */
         next.time_us = Board_Micros32();
+        next.raw_angle = Foc_WrapAngle(raw);
         next.angle = Foc_WrapAngle(raw * (float)direction);
         dt = next.time_us - previous.time_us;
         next.velocity = 0.0f;

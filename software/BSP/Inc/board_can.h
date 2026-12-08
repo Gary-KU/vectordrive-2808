@@ -11,6 +11,7 @@ extern "C" {
 typedef struct {
     uint32_t id;
     uint32_t received_ms;
+    uint32_t received_us;
     uint8_t data[8];
     uint8_t dlc;
     bool extended;

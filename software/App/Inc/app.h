@@ -44,7 +44,7 @@ typedef struct {
     uint32_t faults, board_faults, adc_samples, max_isr_cycles;
     uint16_t raw_u, raw_w;
     float offset_u, offset_w;
-    float angle_rad, velocity_rad_s, bus_voltage_v, electrical_zero_rad;
+    float angle_rad, raw_angle_rad, velocity_rad_s, bus_voltage_v, electrical_zero_rad;
     int8_t sensor_direction;
     bool offset_ready, sense_confirmed, sensor_valid;
     bool direction_confirmed, zero_valid, command_timed_out;

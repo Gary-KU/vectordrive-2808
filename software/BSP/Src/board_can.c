@@ -37,6 +37,28 @@ static volatile uint8_t tx_pending, tx_aborting;
 static uint32_t tx_started_ms[3];
 static uint8_t tx_lifetime_ms[3];
 
+static uint32_t group_command_id(uint8_t node)
+{
+#if CAN_GROUP_CURRENT_ENABLE
+    if (node >= 1u && node <= 3u) return CAN_GROUP_CURRENT_BASE_ID;
+    if (node >= 5u && node <= 7u) return CAN_GROUP_CURRENT_BASE_ID + 1u;
+#else
+    (void)node;
+#endif
+    return CAN_ESTOP_ID;
+}
+
+static bool accepted_rx_id(uint32_t id)
+{
+    const uint8_t node = BoardCan_GetNodeId();
+    if (id == 0x200u + (uint32_t)node || id == CAN_ESTOP_ID) return true;
+#if CAN_GROUP_CURRENT_ENABLE
+    if (id == group_command_id(node)) return true;
+    if (node != 1u && id == CAN_COMPACT_ANCHOR_ID) return true;
+#endif
+    return false;
+}
+
 static bool wait_inak(bool set)
 {
     uint32_t started = Board_CycleCount();
@@ -152,15 +174,24 @@ bool BoardCan_Init(void)
     /* One 32-bit LIST bank has TWO complete identifiers. Standard IDs occupy
      * bits 31:21, with IDE=0 and RTR=0 included in each exact comparison.
      * This rejects extended frames sharing the standard prefix and all RTRs.
+     * Bank 0: node command + broadcast ESTOP.
+     * Bank 1 (group-current mode): group command (0x090/0x091) + node-1 anchor (0x741).
      */
     CAN1->FMR |= CAN_FMR_FINIT;
     CAN1->FA1R = 0u;
-    CAN1->FM1R = 1u;
-    CAN1->FS1R = 1u;
-    CAN1->FFA1R = 0u; /* Both matching identifiers go to FIFO0. */
+    CAN1->FM1R = 3u;
+    CAN1->FS1R = 3u;
+    CAN1->FFA1R = 0u; /* All matching identifiers go to FIFO0. */
     CAN1->sFilterRegister[0].FR1 = (0x200u + BoardCan_GetNodeId()) << 21;
     CAN1->sFilterRegister[0].FR2 = CAN_ESTOP_ID << 21;
+#if CAN_GROUP_CURRENT_ENABLE
+    CAN1->sFilterRegister[1].FR1 = group_command_id(BoardCan_GetNodeId()) << 21;
+    CAN1->sFilterRegister[1].FR2 = (BoardCan_GetNodeId() != 1u ?
+        CAN_COMPACT_ANCHOR_ID : CAN_ESTOP_ID) << 21;
+    CAN1->FA1R = 3u;
+#else
     CAN1->FA1R = 1u;
+#endif
     CAN1->FMR &= ~CAN_FMR_FINIT;
     CAN1->TSR = CAN_TSR_RQCP0 | CAN_TSR_RQCP1 | CAN_TSR_RQCP2;
     CAN1->RF0R = CAN_RF0R_FULL0 | CAN_RF0R_FOVR0;
@@ -236,8 +267,14 @@ bool BoardCan_Send(const BoardCanFrame *frame)
     target->TDLR = low;
     target->TDHR = high;
     tx_started_ms[mailbox] = Board_Millis();
-    tx_lifetime_ms[mailbox] = frame->id == 0x700u + BoardCan_GetNodeId() ?
-        (uint8_t)(CAN_FAST_FEEDBACK_PERIOD_US / 1000u) : CAN_TX_TIMEOUT_MS;
+    if (frame->id == 0x700u + BoardCan_GetNodeId()) {
+        tx_lifetime_ms[mailbox] = (uint8_t)(CAN_FAST_FEEDBACK_PERIOD_US / 1000u);
+    } else if (frame->id == CAN_COMPACT_FAST_BASE_ID + BoardCan_GetNodeId()) {
+        uint32_t ms = CAN_COMPACT_FAST_PERIOD_US / 1000u;
+        tx_lifetime_ms[mailbox] = (uint8_t)(ms > 0u ? ms : 1u);
+    } else {
+        tx_lifetime_ms[mailbox] = CAN_TX_TIMEOUT_MS;
+    }
     tx_pending = (uint8_t)(tx_pending | (uint8_t)(1u << mailbox));
     tx_aborting = (uint8_t)(tx_aborting & (uint8_t)~(1u << mailbox));
     __DMB();
@@ -309,6 +346,7 @@ void USB_LP_CAN1_RX0_IRQHandler(void)
         uint32_t low = CAN1->sFIFOMailBox[0].RDLR;
         uint32_t high = CAN1->sFIFOMailBox[0].RDHR;
         frame.received_ms = Board_Millis();
+        frame.received_us = Board_Micros32();
         frame.extended = (identifier & CAN_RI0R_IDE) != 0u;
         frame.remote = (identifier & CAN_RI0R_RTR) != 0u;
         frame.id = frame.extended ? (identifier >> 3) & 0x1fffffffu : identifier >> 21;
@@ -321,7 +359,7 @@ void USB_LP_CAN1_RX0_IRQHandler(void)
         ++status.rx_count;
         uint8_t next = (uint8_t)((rx_head + 1u) & (CAN_RX_SIZE - 1u));
         if (frame.extended || frame.remote || length > 8u ||
-            (frame.id != 0x200u + BoardCan_GetNodeId() && frame.id != CAN_ESTOP_ID) || next == rx_tail) {
+            !accepted_rx_id(frame.id) || next == rx_tail) {
             ++status.rx_dropped;
         } else {
             rx_queue[rx_head] = frame;

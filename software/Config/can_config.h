@@ -16,7 +16,18 @@
 #define CAN_FAST_ID                     (0x700u + CAN_NODE_ID)
 #define CAN_PROTOCOL_VERSION            0xA1u
 #define CAN_FEEDBACK_PERIOD_MS          10u
+#ifndef CAN_FAST_FEEDBACK_PERIOD_US
 #define CAN_FAST_FEEDBACK_PERIOD_US     5000u
+#endif
+#ifndef CAN_GROUP_CURRENT_ENABLE
+#define CAN_GROUP_CURRENT_ENABLE        1u
+#endif
+#ifndef CAN_COMPACT_FAST_PERIOD_US
+#define CAN_COMPACT_FAST_PERIOD_US      1000u
+#endif
+#define CAN_GROUP_CURRENT_BASE_ID       0x090u
+#define CAN_COMPACT_FAST_BASE_ID        0x740u
+#define CAN_COMPACT_ANCHOR_ID           0x741u
 #define CAN_COMMAND_MAX_AGE_MS          50u
 #define CAN_MOTION_TIMEOUT_MS           100u
 #define CAN_MAX_RX_PER_POLL             8u

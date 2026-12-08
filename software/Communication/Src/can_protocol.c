@@ -42,6 +42,63 @@ static uint8_t reply_head, reply_tail, reply_count;
 static BoardCanFrame fast_frame, trace_frame;
 static bool fast_pending, trace_pending;
 static uint32_t last_fast_us, trace_created_ms;
+#if CAN_GROUP_CURRENT_ENABLE
+static uint8_t compact_sequence;
+static uint32_t next_fast_us, last_fast_tx_us;
+static bool group_pending_active, group_applied_valid, group_seq_valid;
+static uint32_t group_pending_tag;
+static uint16_t group_pending_seq, group_applied_seq, group_seq;
+
+static void reset_group_state(void)
+{
+    group_pending_active = false;
+    group_applied_valid = false;
+    group_seq_valid = false;
+    group_pending_tag = 0u;
+    group_pending_seq = 0u;
+    group_applied_seq = 0u;
+    group_seq = 0u;
+}
+
+static bool node_group_slot(uint8_t id, uint32_t *group_id, unsigned *slot_index)
+{
+    if (id >= 1u && id <= 3u) {
+        *group_id = CAN_PROTOCOL_GROUP_CURRENT_BASE_ID;
+        *slot_index = (unsigned)(id - 1u);
+        return true;
+    }
+    if (id >= 5u && id <= 7u) {
+        *group_id = CAN_PROTOCOL_GROUP_CURRENT_BASE_ID + 1u;
+        *slot_index = (unsigned)(id - 5u);
+        return true;
+    }
+    return false;
+}
+
+static uint32_t node_phase_offset_us(uint8_t id)
+{
+    /* Stagger 1 kHz compact FAST slots behind node 1 (0 us) and H7's group
+     * current TX (~110..290 us) so IDs 2, 3, 5, 6, 7 avoid bus collisions. */
+    switch (id) {
+    case 2u: return 320u;
+    case 3u: return 450u;
+    case 5u: return 580u;
+    case 6u: return 710u;
+    case 7u: return 840u;
+    default: return (320u + ((uint32_t)(id % 5u) * 130u)) % CAN_COMPACT_FAST_PERIOD_US;
+    }
+}
+
+static int32_t compact_quantize(float value, float scale, int32_t min_q, int32_t max_q)
+{
+    float scaled;
+    if (!isfinite(value)) return 0;
+    scaled = value * scale;
+    if (scaled >= (float)max_q) return max_q;
+    if (scaled <= (float)min_q) return min_q;
+    return (int32_t)(scaled >= 0.0f ? (scaled + 0.5f) : (scaled - 0.5f));
+}
+#endif
 
 static uint32_t node_id(uint32_t base) { return base + BoardCan_GetNodeId(); }
 
@@ -167,6 +224,9 @@ static void lock_session(uint32_t faults)
     statistics.require_stop = true;
     sequence_valid = false;
     fast_pending = trace_pending = false;
+#if CAN_GROUP_CURRENT_ENABLE
+    reset_group_state();
+#endif
     /* Session revocation does not invent an application execution result.
      * In particular, a pending STOP may still be stopping LOCAL ownership.
      * Keep its tag until the application reports the actual result. */
@@ -193,6 +253,17 @@ static bool observe_application(const AppStatus *status)
         }
         pending.active = false;
     }
+#if CAN_GROUP_CURRENT_ENABLE
+    if (group_pending_active && status->can_completed_tag == group_pending_tag) {
+        const uint8_t result = (uint8_t)status->can_result;
+        group_pending_active = false;
+        last_execution_result = result;
+        if (result == (uint8_t)APP_RESULT_OK) {
+            group_applied_valid = true;
+            group_applied_seq = group_pending_seq;
+        }
+    }
+#endif
     if (status->can_session_epoch != observed_epoch) {
         observed_epoch = status->can_session_epoch;
         lock_session(status->faults);
@@ -224,6 +295,9 @@ static bool observe_transport(const BoardCanStatus *transport, const AppStatus *
     if (unhealthy) {
         reply_head = reply_tail = reply_count = 0u;
         fast_pending = trace_pending = false;
+#if CAN_GROUP_CURRENT_ENABLE
+        reset_group_state();
+#endif
         statistics.require_stop = true;
         BoardCan_DiscardRx();
     }
@@ -515,6 +589,81 @@ static void calibration_request(const BoardCanFrame *frame, bool *barrier)
     *barrier = true;
 }
 
+#if CAN_GROUP_CURRENT_ENABLE
+static void receive_group_current(const BoardCanFrame *frame, unsigned slot_index, bool *barrier)
+{
+    uint16_t raw_slot, seq_raw;
+    int32_t target_ma;
+    AppStatus status;
+    uint32_t key, tag;
+    AppResult submitted;
+    if (frame->extended || frame->remote || frame->dlc != 8u) {
+        ++statistics.rejected_requests;
+        return;
+    }
+    if ((uint32_t)(Board_Millis() - frame->received_ms) > CAN_COMMAND_MAX_AGE_MS) {
+        ++statistics.rejected_requests;
+        return;
+    }
+    raw_slot = read_u16(&frame->data[2u * slot_index]);
+    if (raw_slot == CAN_GROUP_CURRENT_SKIP) return; /* Explicit skip for this node. */
+    seq_raw = read_u16(&frame->data[6]);
+    if ((seq_raw & ~CAN_GROUP_CURRENT_SEQUENCE_MASK) != 0u) {
+        ++statistics.rejected_requests;
+        return;
+    }
+    target_ma = read_i16(&frame->data[2u * slot_index]);
+    if (target_ma < -(int32_t)MOTOR_IQ_REQUEST_MAX_MA ||
+        target_ma > (int32_t)MOTOR_IQ_REQUEST_MAX_MA) {
+        ++statistics.rejected_requests;
+        return;
+    }
+    if ((BoardCan_GetNodeInfo().flags & BOARD_NODE_STORAGE_ERROR) != 0u) {
+        ++statistics.rejected_requests;
+        return;
+    }
+    App_CancelStartupMotion();
+    key = Board_EnterCritical();
+    App_GetStatus(&status);
+    if (observe_application(&status)) {
+        Board_ExitCritical(key);
+        ++statistics.rejected_requests;
+        *barrier = true;
+        return;
+    }
+    if (statistics.require_stop || pending.active) {
+        Board_ExitCritical(key);
+        ++statistics.rejected_requests;
+        return;
+    }
+    if (group_seq_valid) {
+        const uint16_t delta = (uint16_t)((seq_raw - group_seq) & CAN_GROUP_CURRENT_SEQUENCE_MASK);
+        if (delta == 0u || delta >= 0x4000u) {
+            Board_ExitCritical(key);
+            ++statistics.rejected_requests;
+            return;
+        }
+    }
+    tag = ++next_tag;
+    if (tag == 0u) tag = ++next_tag;
+    submitted = App_SubmitCan(APP_CMD_CURRENT, (float)target_ma / 1000.0f, 0.0f, tag,
+                              frame->received_ms);
+    if (submitted == APP_RESULT_PENDING) {
+        group_pending_active = true;
+        group_pending_tag = tag;
+        group_pending_seq = seq_raw;
+        group_seq = seq_raw;
+        group_seq_valid = true;
+        ++statistics.accepted_requests;
+    }
+    Board_ExitCritical(key);
+    if (submitted != APP_RESULT_PENDING) {
+        last_execution_result = (uint8_t)submitted;
+        ++statistics.rejected_requests;
+    }
+}
+#endif
+
 static void receive_one(const BoardCanFrame *frame, bool *barrier)
 {
     AppCommandKind kind = APP_CMD_STOP;
@@ -528,6 +677,30 @@ static void receive_one(const BoardCanFrame *frame, bool *barrier)
     uint32_t tag;
     AppResult submitted;
     *barrier = false;
+#if CAN_GROUP_CURRENT_ENABLE
+    {
+        const uint8_t my_id = BoardCan_GetNodeId();
+        uint32_t group_id = 0u;
+        unsigned slot_index = 0u;
+        if (!frame->extended && !frame->remote && my_id != 1u &&
+            frame->id == CAN_COMPACT_ANCHOR_ID) {
+            const uint32_t anchor_us = frame->received_us != 0u ?
+                frame->received_us : Board_Micros32();
+            const uint32_t target_us = anchor_us + node_phase_offset_us(my_id);
+            if ((int32_t)(target_us - last_fast_tx_us) >=
+                (int32_t)(CAN_COMPACT_FAST_PERIOD_US / 2u)) {
+                next_fast_us = target_us;
+            } else {
+                next_fast_us = target_us + CAN_COMPACT_FAST_PERIOD_US;
+            }
+            return;
+        }
+        if (node_group_slot(my_id, &group_id, &slot_index) && frame->id == group_id) {
+            receive_group_current(frame, slot_index, barrier);
+            return;
+        }
+    }
+#endif
     if (frame->id != node_id(CAN_PROTOCOL_COMMAND_BASE_ID) && frame->id != CAN_ESTOP_ID) {
         ++statistics.ignored_frames;
         return;
@@ -602,6 +775,9 @@ static void receive_one(const BoardCanFrame *frame, bool *barrier)
     }
     if (safety) {
         cancel_pending(status.faults);
+#if CAN_GROUP_CURRENT_ENABLE
+        reset_group_state();
+#endif
         statistics.require_stop = true;
         sequence_valid = false;
     }
@@ -665,20 +841,46 @@ static uint8_t feedback_flags(const AppStatus *status)
 
 static void prepare_fast(const AppStatus *status)
 {
-    float angle = status->angle_rad;
     if (fast_pending) ++statistics.tx_dropped; /* Coalesce the superseded value. */
     memset(&fast_frame, 0, sizeof(fast_frame));
-    fast_frame.id = node_id(CAN_PROTOCOL_FAST_BASE_ID); fast_frame.dlc = 8u;
-    fast_frame.data[0] = CAN_PROTOCOL_MAGIC;
-    fast_frame.data[1] = feedback_flags(status);
-    if (!status->sensor_valid || !isfinite(angle) || angle < 0.0f || angle > FOC_TWO_PI_F) {
-        angle = 0.0f;
-        fast_frame.data[1] &= (uint8_t)~(1u << 3);
+#if CAN_GROUP_CURRENT_ENABLE
+    fast_frame.id = node_id(CAN_PROTOCOL_COMPACT_FAST_BASE_ID);
+    fast_frame.dlc = 7u;
+    if (status->sensor_valid && isfinite(status->raw_angle_rad) && isfinite(status->velocity_rad_s)) {
+        const float raw = Foc_WrapAngle(status->raw_angle_rad);
+        const uint32_t angle_code = (uint32_t)(raw * (4096.0f / FOC_TWO_PI_F) + 0.5f) & 0x0fffu;
+        const int32_t speed_q = compact_quantize(status->velocity_rad_s, 50.0f, -16383, 16383);
+        const int32_t iq_q = status->sense_confirmed ?
+            compact_quantize(status->foc.iq_a, 1000.0f, -4095, 4095) : 0;
+        const uint32_t speed_u = (uint32_t)speed_q & 0x7fffu;
+        const uint32_t iq_u = (uint32_t)iq_q & 0x1fffu;
+        const uint32_t lo = angle_code | (speed_u << 12) | ((iq_u & 0x1fu) << 27);
+        write_u32(&fast_frame.data[0], lo);
+        fast_frame.data[4] = (uint8_t)((iq_u >> 5) & 0xffu);
+    } else {
+        /* Sentinel speed = -16384 (0x4000) signals invalid/missing sensor. */
+        write_u32(&fast_frame.data[0], 16384u << 12);
+        fast_frame.data[4] = 0u;
     }
-    write_u16(&fast_frame.data[2], (uint16_t)(angle * 1000.0f));
-    write_u16(&fast_frame.data[4], (uint16_t)telemetry_i16(status->velocity_rad_s, 1000.0f));
-    write_u16(&fast_frame.data[6], (uint16_t)telemetry_i16(
-        status->sense_confirmed ? status->foc.iq_a : 0.0f, 1000.0f));
+    fast_frame.data[5] = compact_sequence++;
+    fast_frame.data[6] = group_applied_valid ?
+        (uint8_t)(CAN_GROUP_CURRENT_APPLIED | (group_applied_seq & CAN_GROUP_CURRENT_ECHO_MASK)) : 0u;
+#else
+    {
+        float angle = status->angle_rad;
+        fast_frame.id = node_id(CAN_PROTOCOL_FAST_BASE_ID); fast_frame.dlc = 8u;
+        fast_frame.data[0] = CAN_PROTOCOL_MAGIC;
+        fast_frame.data[1] = feedback_flags(status);
+        if (!status->sensor_valid || !isfinite(angle) || angle < 0.0f || angle > FOC_TWO_PI_F) {
+            angle = 0.0f;
+            fast_frame.data[1] &= (uint8_t)~(1u << 3);
+        }
+        write_u16(&fast_frame.data[2], (uint16_t)(angle * 1000.0f));
+        write_u16(&fast_frame.data[4], (uint16_t)telemetry_i16(status->velocity_rad_s, 1000.0f));
+        write_u16(&fast_frame.data[6], (uint16_t)telemetry_i16(
+            status->sense_confirmed ? status->foc.iq_a : 0.0f, 1000.0f));
+    }
+#endif
     fast_pending = true;
 }
 
@@ -768,6 +970,12 @@ void CanProtocol_Init(void)
     trace_page = 0u;
     last_feedback_ms = Board_Millis();
     last_fast_us = Board_Micros32();
+#if CAN_GROUP_CURRENT_ENABLE
+    compact_sequence = 0u;
+    last_fast_tx_us = last_fast_us;
+    next_fast_us = last_fast_us + CAN_COMPACT_FAST_PERIOD_US;
+    reset_group_state();
+#endif
     BoardCan_DiscardRx();
     initialized = true;
 }
@@ -795,6 +1003,19 @@ void CanProtocol_Poll(void)
         }
     }
     flush_replies();
+#if CAN_GROUP_CURRENT_ENABLE
+    if ((int32_t)(Board_Micros32() - next_fast_us) >= 0) {
+        const uint32_t now_us = Board_Micros32();
+        last_fast_tx_us = now_us;
+        next_fast_us = now_us + CAN_COMPACT_FAST_PERIOD_US;
+        App_GetStatus(&status);
+        observe_application(&status);
+        transport = BoardCan_GetStatus();
+        (void)observe_transport(&transport, &status);
+        flush_replies();
+        if (transport.initialized && !transport.bus_off) prepare_fast(&status);
+    }
+#else
     if ((uint32_t)(Board_Micros32() - last_fast_us) >= CAN_FAST_FEEDBACK_PERIOD_US) {
         last_fast_us = Board_Micros32();
         App_GetStatus(&status);
@@ -804,6 +1025,7 @@ void CanProtocol_Poll(void)
         flush_replies();
         if (transport.initialized && !transport.bus_off) prepare_fast(&status);
     }
+#endif
     /* FAST uses the next mailbox before status/diagnostic/low-priority trace.
      * Three hardware mailboxes cannot fit all four due frames simultaneously;
      * the latest trace slot below is retried on the next foreground poll. */

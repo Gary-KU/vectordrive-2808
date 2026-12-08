@@ -7,7 +7,7 @@
 #include "can_service.h"
 
 static BoardCanStatus transport;
-static BoardCanFrame received[32], sent[4096];
+static BoardCanFrame received[32], sent[16384];
 static unsigned received_head, received_tail, sent_count;
 static unsigned init_calls;
 static bool init_success;
@@ -50,7 +50,7 @@ bool BoardCan_Send(const BoardCanFrame *frame)
         ++transport.tx_dropped;
         return false;
     }
-    CHECK(sent_count < 4096u); sent[sent_count++] = *frame; return true;
+    CHECK(sent_count < 16384u); sent[sent_count++] = *frame; return true;
 }
 void BoardCan_DiscardRx(void) { received_tail = received_head; }
 BoardCanStatus BoardCan_GetStatus(void) { return transport; }

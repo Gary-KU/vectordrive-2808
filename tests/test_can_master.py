@@ -134,7 +134,7 @@ class CanMasterTests(unittest.TestCase):
         self.assertEqual(list(can.Param), [can.Param(index) for index in range(1, 10)])
         expected = (("current_kp", 0, 5, "V/A"), ("current_ki", 0, 2000, "V/A/s"),
                     ("iq_limit", 0.01, 3.3, "A"), ("voltage_limit", 0.1, 5, "V"),
-                    ("iq_slew", 0.01, 10, "A/s"), ("speed_kp", 0, 1, "A/(rad/s)"),
+                    ("iq_slew", 0.0, 500.0, "A/s"), ("speed_kp", 0, 1, "A/(rad/s)"),
                     ("speed_ki", 0, 10, "A/rad"), ("speed_limit", 0.1, 30, "rad/s"),
                     ("bus_voltage", 8, 30, "V"))
         for param_id, (name, lower, upper, unit) in enumerate(expected, 1):

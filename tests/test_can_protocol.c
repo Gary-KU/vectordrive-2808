@@ -857,6 +857,7 @@ static unsigned frame_count(uint32_t id)
     return total;
 }
 
+#if !CAN_GROUP_CURRENT_ENABLE
 static void test_fast_feedback_timing_units_and_validity(void)
 {
     const BoardCanFrame *frame;
@@ -923,6 +924,133 @@ static void test_fast_ack_priority_latest_value_and_trace_retry(void)
     assert(frame_count(CAN_FAST_ID) == 0u); /* Old pending snapshot discarded. */
     now_us = 10000u; CanProtocol_Poll(); assert(frame_count(CAN_FAST_ID) == 1u);
 }
+#else
+static BoardCanFrame group_frame(uint32_t group_id, uint16_t s0, uint16_t s1, uint16_t s2, uint16_t seq)
+{
+    BoardCanFrame f;
+    memset(&f, 0, sizeof(f));
+    f.id = group_id; f.dlc = 8u; f.received_ms = now_ms; f.received_us = now_us;
+    f.data[0] = (uint8_t)s0; f.data[1] = (uint8_t)(s0 >> 8);
+    f.data[2] = (uint8_t)s1; f.data[3] = (uint8_t)(s1 >> 8);
+    f.data[4] = (uint8_t)s2; f.data[5] = (uint8_t)(s2 >> 8);
+    f.data[6] = (uint8_t)seq; f.data[7] = (uint8_t)(seq >> 8);
+    return f;
+}
+
+static void decode_compact(const BoardCanFrame *f, uint32_t *angle_code, int32_t *speed_q,
+                           int32_t *iq_q, uint8_t *seq, uint8_t *echo)
+{
+    const uint32_t lo = (uint32_t)f->data[0] | ((uint32_t)f->data[1] << 8) |
+        ((uint32_t)f->data[2] << 16) | ((uint32_t)f->data[3] << 24);
+    const uint32_t speed_field = (lo >> 12) & 32767u;
+    const uint32_t iq_field = (lo >> 27) | ((uint32_t)f->data[4] << 5);
+    *angle_code = lo & 4095u;
+    *speed_q = (int32_t)speed_field - ((speed_field & 16384u) ? 32768 : 0);
+    *iq_q = (int32_t)iq_field - ((iq_field & 4096u) ? 8192 : 0);
+    *seq = f->data[5];
+    *echo = f->data[6];
+}
+
+static void test_compact_fast_encoding_and_1khz_timing(void)
+{
+    const BoardCanFrame *frame;
+    uint32_t angle_code; int32_t speed_q, iq_q; uint8_t seq, echo;
+    const uint32_t id1 = CAN_PROTOCOL_COMPACT_FAST_BASE_ID + 1u;
+    reset();
+    app_status.sense_confirmed = true;
+    app_status.sensor_valid = true;
+    app_status.raw_angle_rad = FOC_PI_F; /* 2048 / 4096 */
+    app_status.velocity_rad_s = -12.34f; /* -617 * 0.02 */
+    app_status.foc.iq_a = -0.750f;       /* -750 mA */
+    now_us = CAN_COMPACT_FAST_PERIOD_US - 1u; CanProtocol_Poll(); assert(tx_count == 0u);
+    ++now_us; CanProtocol_Poll();
+    frame = last_frame(id1);
+    assert(frame->dlc == 7u);
+    decode_compact(frame, &angle_code, &speed_q, &iq_q, &seq, &echo);
+    assert(angle_code == 2048u && speed_q == -617 && iq_q == -750 && seq == 0u && echo == 0u);
+    now_us += CAN_COMPACT_FAST_PERIOD_US; CanProtocol_Poll();
+    decode_compact(last_frame(id1), &angle_code, &speed_q, &iq_q, &seq, &echo);
+    assert(seq == 1u);
+    /* Invalid sensor emits -16384 sentinel so H7 inhibits immediately. */
+    app_status.sensor_valid = false;
+    now_us += CAN_COMPACT_FAST_PERIOD_US; CanProtocol_Poll();
+    decode_compact(last_frame(id1), &angle_code, &speed_q, &iq_q, &seq, &echo);
+    assert(speed_q == -16384 && iq_q == 0 && seq == 2u);
+    /* 32-bit micros wraparound and all six robot node IDs. */
+    reset(); now_us = 0xffffff00u; CanProtocol_Init();
+    now_us += CAN_COMPACT_FAST_PERIOD_US - 1u; CanProtocol_Poll(); assert(tx_count == 0u);
+    ++now_us; CanProtocol_Poll(); assert(frame_count(id1) == 1u);
+    const uint8_t nodes[] = {1u,2u,3u,5u,6u,7u};
+    for (unsigned n = 0u; n < sizeof(nodes); ++n) {
+        reset(); configured_node = nodes[n]; CanProtocol_Init();
+        now_us = CAN_COMPACT_FAST_PERIOD_US; CanProtocol_Poll();
+        assert(frame_count(CAN_PROTOCOL_COMPACT_FAST_BASE_ID + nodes[n]) == 1u);
+    }
+}
+
+static void test_group_current_command_echo_and_safety(void)
+{
+    uint32_t angle_code; int32_t speed_q, iq_q; uint8_t seq, echo;
+    const uint32_t id7 = CAN_PROTOCOL_COMPACT_FAST_BASE_ID + 7u;
+    reset(); configured_node = 7u; CanProtocol_Init();
+    app_status.sensor_valid = app_status.sense_confirmed = true;
+    /* Blocked before STOP handshake. */
+    poll_frame(group_frame(0x091u, CAN_GROUP_CURRENT_SKIP, CAN_GROUP_CURRENT_SKIP, 250u, 1u));
+    assert(submission_count == 0u && stats().rejected_requests == 1u);
+    /* Complete STOP handshake on node 7. */
+    {
+        BoardCanFrame stop = command(CAN_OPCODE_STOP, 1u, 0, 0u);
+        stop.id = CAN_PROTOCOL_COMMAND_BASE_ID + 7u;
+        poll_frame(stop);
+    }
+    complete(APP_RESULT_OK);
+    /* Skip slot (0x8000) is silently ignored. */
+    poll_frame(group_frame(0x091u, 100u, 200u, CAN_GROUP_CURRENT_SKIP, 1u));
+    assert(submission_count == 1u && stats().rejected_requests == 1u);
+    /* Valid group current for ID 7 (slot 2 of group 1 = 0x091) submits without 0x387 ACK. */
+    const unsigned acks_before = frame_count(CAN_PROTOCOL_ACK_BASE_ID + 7u);
+    poll_frame(group_frame(0x091u, CAN_GROUP_CURRENT_SKIP, CAN_GROUP_CURRENT_SKIP,
+                           (uint16_t)(int16_t)-350, 42u));
+    assert(submission_count == 2u && submissions[1].kind == APP_CMD_CURRENT);
+    assert(fabsf(submissions[1].value - (-0.350f)) < 1e-6f);
+    assert(frame_count(CAN_PROTOCOL_ACK_BASE_ID + 7u) == acks_before);
+    complete(APP_RESULT_OK);
+    now_us = CAN_COMPACT_FAST_PERIOD_US; CanProtocol_Poll();
+    decode_compact(last_frame(id7), &angle_code, &speed_q, &iq_q, &seq, &echo);
+    assert(echo == (CAN_GROUP_CURRENT_APPLIED | 42u));
+    /* Duplicate sequence rejected. */
+    poll_frame(group_frame(0x091u, CAN_GROUP_CURRENT_SKIP, CAN_GROUP_CURRENT_SKIP, 100u, 42u));
+    assert(submission_count == 2u && stats().rejected_requests == 2u);
+    /* STOP clears group applied echo. */
+    {
+        BoardCanFrame stop = command(CAN_OPCODE_STOP, 2u, 0, 0u);
+        stop.id = CAN_PROTOCOL_COMMAND_BASE_ID + 7u;
+        poll_frame(stop);
+    }
+    complete(APP_RESULT_OK);
+    now_us += CAN_COMPACT_FAST_PERIOD_US; CanProtocol_Poll();
+    decode_compact(last_frame(id7), &angle_code, &speed_q, &iq_q, &seq, &echo);
+    assert(echo == 0u);
+}
+
+static void test_compact_fast_phase_staggering(void)
+{
+    const uint32_t id7 = CAN_PROTOCOL_COMPACT_FAST_BASE_ID + 7u;
+    BoardCanFrame anchor;
+    reset(); configured_node = 7u; CanProtocol_Init();
+    app_status.sensor_valid = true;
+    /* Anchor 0x741 arrives at t=200 us -> ID 7 schedules at 200 + 840 = 1040 us. */
+    memset(&anchor, 0, sizeof(anchor));
+    anchor.id = CAN_COMPACT_ANCHOR_ID; anchor.dlc = 7u; anchor.received_us = 200u;
+    now_us = 200u; poll_frame(anchor);
+    assert(stats().ignored_frames == 0u);
+    now_us = 1039u; CanProtocol_Poll(); assert(frame_count(id7) == 0u);
+    now_us = 1040u; CanProtocol_Poll(); assert(frame_count(id7) == 1u);
+    /* Without further anchors, ID 7 seamlessly free-runs at 1 kHz (2040 us). */
+    now_us = 2039u; CanProtocol_Poll(); assert(frame_count(id7) == 1u);
+    now_us = 2040u; CanProtocol_Poll(); assert(frame_count(id7) == 2u);
+}
+#endif
 
 int main(void)
 {
@@ -937,8 +1065,14 @@ int main(void)
     test_limits_readback_faults_sequences_and_reply_priority();
     test_node_id_configuration();
     test_persistent_calibration_protocol();
+#if !CAN_GROUP_CURRENT_ENABLE
     test_fast_feedback_timing_units_and_validity();
     test_fast_ack_priority_latest_value_and_trace_retry();
+#else
+    test_compact_fast_encoding_and_1khz_timing();
+    test_group_current_command_echo_and_safety();
+    test_compact_fast_phase_staggering();
+#endif
     puts("All CAN protocol host tests passed.");
     return 0;
 }
