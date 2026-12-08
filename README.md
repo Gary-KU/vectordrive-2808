@@ -4,6 +4,14 @@
 
 [**下载 Windows 上位机与固件**](https://github.com/Gary-KU/vectordrive-2808/releases/latest) · [**实板性能报告**](docs/PERFORMANCE_20261102.md) · [上位机说明](docs/CAN_WORKBENCH.md) · [CAN 协议](docs/CAN_PROTOCOL.md) · [固件构建](FIRMWARE_GUIDE.md)
 
+## 2026-12-08 低延迟更新（IQ_SLEW 直通 / PLL 测速 / 2808 局部 DOB）
+
+- **`IQ_SLEW` 零斜坡直通**：参数 #5 范围放宽为 `0.0 ~ 500.0 A/s`，写 `0.0` 直接关闭斜坡直通电流环（兼容主控写 `0.0` 或 `30.0 A/s`）。
+- **二阶 PLL 测速（2808 / 4015 通用）**：1 kHz 编码器循环将旧 20 ms 速度一阶低通替换为 `200 rad/s` 临界阻尼 PLL，速度滞后降至 ~5 ms，0 额外 ISR 开销。
+- **2808 端 1 kHz 局部动量 DOB**：仅 `2808` 轮毂默认开启（`4015` 髋关节默认关闭），本地抵消静摩擦与齿槽，编译期可通过 `-DMOTOR_WHEEL_DOB_ENABLE=0` 关闭。
+
+[查看完整更新说明与验证边界 →](docs/LOW_LATENCY_PLL_DOB_20261208.md)
+
 ## 2808 CAN 错峰联测
 
 [ID 3／ID 7 固件、500 Hz 合帧与台架曲线](docs/bench/2026-12-05-2808-can-phase/README.md)
