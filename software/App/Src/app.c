@@ -640,6 +640,7 @@ static void poll_encoder(uint32_t now)
             if (fabsf(measured) > 200.0f) {
                 next.valid = false;
             } else {
+#if MOTOR_SPEED_USE_PLL
                 /* Critically damped 2nd-order angle-tracking PLL. Clamp bw*dt<=0.5
                  * for unconditional Euler stability even under stretched I2C dt. */
                 const float bw = (MOTOR_SPEED_PLL_BW_RAD_S * seconds > 0.5f)
@@ -648,6 +649,10 @@ static void poll_encoder(uint32_t now)
                 next.pll_angle = Foc_WrapAngle(previous.pll_angle +
                     (previous.velocity + 2.0f * bw * err) * seconds);
                 next.velocity = previous.velocity + (bw * bw * err) * seconds;
+#else
+                const float alpha = seconds / (MOTOR_SPEED_FILTER_TAU_S + seconds);
+                next.velocity = previous.velocity + alpha * (measured - previous.velocity);
+#endif
             }
         }
     } else next.valid = false;

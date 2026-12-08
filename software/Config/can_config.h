@@ -48,4 +48,7 @@
 #if CAN_FAST_FEEDBACK_PERIOD_US < 1000u || CAN_FAST_FEEDBACK_PERIOD_US > 20000u || CAN_FAST_FEEDBACK_PERIOD_US % 1000u != 0u
 #error FAST period must be whole milliseconds in 1..20 ms for mailbox expiry
 #endif
+#if CAN_COMPACT_FAST_PERIOD_US < 1000u || CAN_COMPACT_FAST_PERIOD_US > 10000u || CAN_COMPACT_FAST_PERIOD_US % 1000u != 0u
+#error Compact FAST period must be whole milliseconds in 1..10 ms
+#endif
 #endif

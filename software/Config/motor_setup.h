@@ -41,14 +41,21 @@
 #define MOTOR_OVERCURRENT_TRIP_A         2.2f
 #endif
 #endif
-/* Second-order critically damped angle-tracking PLL bandwidth (rad/s).
- * Replaces the legacy 20 ms speed LPF (~8 Hz) with ~32 Hz low-lag tracking
- * (~5 ms phase lag, zero steady-state velocity lag) while smoothing AS5600
- * 12-bit quantization noise in the 1 kHz foreground encoder loop. */
-#ifndef MOTOR_SPEED_PLL_BW_RAD_S
-#define MOTOR_SPEED_PLL_BW_RAD_S         200.0f
+/* Speed estimation in the 1 kHz foreground encoder loop:
+ * Default: 1st-order LPF at 25 Hz (tau = 1/(2*pi*25) = 6.37 ms, ~6.87 ms total
+ * group delay including 0.5 ms 1 kHz difference delay) — lower lag than a
+ * 2nd-order critically damped PLL at 200 rad/s (2/200 = 10.0 ms group delay).
+ * Set MOTOR_SPEED_USE_PLL=1 to select the 2nd-order PLL (default 314 rad/s,
+ * 2/314 = 6.37 ms group delay, -40 dB/dec HF rolloff). */
+#ifndef MOTOR_SPEED_USE_PLL
+#define MOTOR_SPEED_USE_PLL              0
 #endif
-#define MOTOR_SPEED_FILTER_TAU_S         0.02f
+#ifndef MOTOR_SPEED_FILTER_TAU_S
+#define MOTOR_SPEED_FILTER_TAU_S         0.0063662f /* 25 Hz 1st-order LPF */
+#endif
+#ifndef MOTOR_SPEED_PLL_BW_RAD_S
+#define MOTOR_SPEED_PLL_BW_RAD_S         314.0f
+#endif
 #define MOTOR_ENCODER_PERIOD_US          1000u
 #define MOTOR_ENCODER_TIMEOUT_US         5000u
 
