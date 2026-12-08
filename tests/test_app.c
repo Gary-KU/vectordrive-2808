@@ -623,8 +623,8 @@ static void test_can_alignment_and_closed_modes(void)
 
 static void test_runtime_parameter_safety_and_calibration(void)
 {
-    static const float low[APP_PARAM_COUNT] = {0,0,0.01f,0.1f,0.01f,0,0,0.1f,8};
-    static const float high[APP_PARAM_COUNT] = {5,2000,MOTOR_IQ_REQUEST_MAX_A,5,10,1,10,30,30};
+    static const float low[APP_PARAM_COUNT] = {0,0,0.01f,0.1f,0,0,0,0.1f,8};
+    static const float high[APP_PARAM_COUNT] = {5,2000,MOTOR_IQ_REQUEST_MAX_A,5,500,1,10,30,30};
     ready(true);
     align_motor(1);
     for (unsigned id = 1u; id <= APP_PARAM_COUNT; ++id) {

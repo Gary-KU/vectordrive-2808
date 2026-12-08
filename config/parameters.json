@@ -75,12 +75,12 @@
       "group": "current",
       "field": "iq_slew_a_per_s",
       "default_macro": "MOTOR_IQ_SLEW_A_PER_S",
-      "min": 0.01,
-      "max": 10.0,
+      "min": 0.0,
+      "max": 500.0,
       "default": 1.0,
       "step": 0.1,
       "unit": "A/s",
-      "description": "限制目标 Iq 每秒的变化量，影响启动与正反向切换的斜坡。",
+      "description": "限制目标 Iq 每秒的变化量（0 表示关闭斜坡直通电流环），影响启动与正反向切换的斜坡。",
       "invalidates_zero": false
     },
     {

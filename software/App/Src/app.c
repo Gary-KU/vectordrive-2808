@@ -22,11 +22,16 @@ typedef struct {
     AppCommandSource source;
     uint32_t request_tag, received_ms;
 } Command;
-typedef struct { float angle, velocity; uint32_t time_us; bool valid; } Encoder;
+typedef struct { float angle, velocity, pll_angle; uint32_t time_us; bool valid; } Encoder;
 
 static FocController motor;
 static AppStatus status;
 static Encoder encoder;
+#if MOTOR_WHEEL_DOB_ENABLE
+static float dob_z_a;
+static float dob_d_hat_a;
+static float dob_base_iq_a;
+#endif
 static volatile bool command_pending;
 static Command command;
 static volatile uint32_t sample_count;
@@ -90,6 +95,20 @@ static bool configure_current_scale(float shunt, float gain, float polarity,
 }
 #endif
 
+#if MOTOR_WHEEL_DOB_ENABLE
+static float clamp_f(float v, float lo, float hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static void reset_wheel_dob(void)
+{
+    dob_z_a = 0.0f;
+    dob_d_hat_a = 0.0f;
+    dob_base_iq_a = 0.0f;
+}
+#endif
+
 static float angle_delta(float a, float b)
 {
     float d = a - b;
@@ -118,6 +137,9 @@ static void begin_offset_calibration(void)
 {
     Board_SetDriverEnabled(false);
     Foc_Stop(&motor);
+#if MOTOR_WHEEL_DOB_ENABLE
+    reset_wheel_dob();
+#endif
     status.control_source = APP_SOURCE_NONE;
     status.offset_ready = false;
     status.zero_valid = false;
@@ -136,6 +158,9 @@ static void trip(uint32_t fault)
 #endif
     Board_SetDriverEnabled(false);
     Foc_Stop(&motor);
+#if MOTOR_WHEEL_DOB_ENABLE
+    reset_wheel_dob();
+#endif
     if (status.faults == 0u) ++status.can_session_epoch;
     status.faults |= fault;
     status.control_source = APP_SOURCE_NONE;
@@ -159,6 +184,9 @@ bool App_Init(void)
         (saved.sensor_direction == 1 || saved.sensor_direction == -1);
     memset(&status, 0, sizeof(status));
     memset(&encoder, 0, sizeof(encoder));
+#if MOTOR_WHEEL_DOB_ENABLE
+    reset_wheel_dob();
+#endif
     command_pending = false; sample_count = 0u; fast_divider = 0u;
     pending_can_fault = false; align_ticks = 0u; alignment_check_started = false;
 #if MOTOR_OPEN_AUTOTEST
@@ -298,6 +326,9 @@ static AppResult execute_command(const Command *c)
     }
     if (c->kind == APP_CMD_STOP) {
         Foc_Stop(&motor); Board_SetDriverEnabled(false);
+#if MOTOR_WHEEL_DOB_ENABLE
+        reset_wheel_dob();
+#endif
         if (align_ticks != 0u) status.zero_valid = false;
         align_ticks = 0u;
         status.control_source = APP_SOURCE_NONE;
@@ -409,9 +440,19 @@ static AppResult execute_command(const Command *c)
         if (!status.zero_valid) return APP_RESULT_NEED_ZERO;
         if (!status.sensor_valid) return APP_RESULT_SENSOR;
         if (c->kind == APP_CMD_CURRENT) {
+            float target_iq = c->value;
             if (fabsf(c->value) > motor.config.iq_limit_a) return APP_RESULT_RANGE;
-            if (!Foc_SetCurrent(&motor, c->value)) return APP_RESULT_FAULT;
+#if MOTOR_WHEEL_DOB_ENABLE
+            if (motor.mode != FOC_MODE_CURRENT) reset_wheel_dob();
+            dob_base_iq_a = c->value;
+            target_iq = clamp_f(c->value + MOTOR_WHEEL_DOB_GAIN * dob_d_hat_a,
+                                -motor.config.iq_limit_a, motor.config.iq_limit_a);
+#endif
+            if (!Foc_SetCurrent(&motor, target_iq)) return APP_RESULT_FAULT;
         } else {
+#if MOTOR_WHEEL_DOB_ENABLE
+            reset_wheel_dob();
+#endif
             if (fabsf(c->value) > motor.config.speed_limit_rad_s) return APP_RESULT_RANGE;
             if (!Foc_SetSpeed(&motor, c->value)) return APP_RESULT_FAULT;
         }
@@ -575,7 +616,7 @@ static void poll_encoder(uint32_t now)
 {
     float raw;
     Encoder next, previous;
-    uint32_t mask, dt;
+    uint32_t mask, dt = 0u;
     int8_t direction;
     if ((int32_t)(now - next_encoder_us) < 0) return;
     next_encoder_us = now + MOTOR_ENCODER_PERIOD_US;
@@ -589,19 +630,63 @@ static void poll_encoder(uint32_t now)
         next.angle = Foc_WrapAngle(raw * (float)direction);
         dt = next.time_us - previous.time_us;
         next.velocity = 0.0f;
+        next.pll_angle = next.angle;
         next.valid = true;
         if (previous.valid && dt > 0u && dt <= MOTOR_ENCODER_TIMEOUT_US) {
-            float seconds = (float)dt * 0.000001f;
+            const float seconds = (float)dt * 0.000001f;
             const float measured = angle_delta(next.angle, previous.angle) / seconds;
-            const float gain = seconds / (MOTOR_SPEED_FILTER_TAU_S + seconds);
-            if (fabsf(measured) > 200.0f) next.valid = false;
-            else next.velocity = previous.velocity + gain * (measured - previous.velocity);
+            if (fabsf(measured) > 200.0f) {
+                next.valid = false;
+            } else {
+                /* Critically damped 2nd-order angle-tracking PLL. Clamp bw*dt<=0.5
+                 * for unconditional Euler stability even under stretched I2C dt. */
+                const float bw = (MOTOR_SPEED_PLL_BW_RAD_S * seconds > 0.5f)
+                    ? (0.5f / seconds) : MOTOR_SPEED_PLL_BW_RAD_S;
+                const float err = angle_delta(next.angle, previous.pll_angle);
+                next.pll_angle = Foc_WrapAngle(previous.pll_angle +
+                    (previous.velocity + 2.0f * bw * err) * seconds);
+                next.velocity = previous.velocity + (bw * bw * err) * seconds;
+            }
         }
     } else next.valid = false;
     mask = Board_EnterCritical();
     if (status.sensor_direction == direction) encoder = next;
     else encoder.valid = false; /* A direction command interrupted the I2C transaction. */
+#if MOTOR_WHEEL_DOB_ENABLE
+    {
+        const FocMode mode_now = motor.mode;
+        const float iq_applied = status.foc.iq_reference_a;
+        const float base_iq = dob_base_iq_a;
+        const float iq_limit = motor.config.iq_limit_a;
+        const bool dob_run = (mode_now == FOC_MODE_CURRENT) && encoder.valid &&
+            previous.valid && dt > 0u && dt <= MOTOR_ENCODER_TIMEOUT_US;
+        Board_ExitCritical(mask);
+        if (dob_run) {
+            const float seconds = (float)dt * 0.000001f;
+            const float g = MOTOR_WHEEL_DOB_BW_RAD_S;
+            const float g_dt = g * seconds;
+            const float alpha = g_dt / (1.0f + g_dt); /* unconditionally stable implicit 1st-order Q-filter */
+            const float g_j_w = g * MOTOR_WHEEL_DOB_INERTIA_A_S2_RAD * next.velocity;
+            float z_new = dob_z_a + alpha * ((iq_applied + g_j_w) - dob_z_a);
+            float d_new = clamp_f(z_new - g_j_w, -MOTOR_WHEEL_DOB_LIMIT_A, MOTOR_WHEEL_DOB_LIMIT_A);
+            z_new = d_new + g_j_w; /* anti-windup consistency */
+            mask = Board_EnterCritical();
+            if (motor.mode == FOC_MODE_CURRENT && dob_base_iq_a == base_iq) {
+                dob_z_a = z_new;
+                dob_d_hat_a = d_new;
+                (void)Foc_SetCurrent(&motor, clamp_f(base_iq + MOTOR_WHEEL_DOB_GAIN * d_new,
+                                                     -iq_limit, iq_limit));
+            }
+            Board_ExitCritical(mask);
+        } else if (mode_now != FOC_MODE_CURRENT) {
+            mask = Board_EnterCritical();
+            if (motor.mode != FOC_MODE_CURRENT) reset_wheel_dob();
+            Board_ExitCritical(mask);
+        }
+    }
+#else
     Board_ExitCritical(mask);
+#endif
 }
 
 void App_Poll(void)

@@ -771,6 +771,26 @@ static void test_faults(void)
     assert(controller.fault & FOC_FAULT_COMMAND);
 }
 
+static void test_zero_iq_slew_direct_bypass(void)
+{
+    FocController controller;
+    FocConfig config = test_config();
+    FocInput input = {0};
+    FocOutput out;
+    config.iq_slew_a_per_s = 0.0f;
+    assert(Foc_Init(&controller, &config));
+    assert(Foc_SetCurrent(&controller, 0.75f));
+    input.sensor_valid = true;
+    assert(Foc_Step(&controller, &input, &out));
+    close_to(out.iq_reference_a, 0.75f, 1e-6f);
+    assert(Foc_SetCurrent(&controller, -0.5f));
+    assert(Foc_Step(&controller, &input, &out));
+    close_to(out.iq_reference_a, -0.5f, 1e-6f);
+    /* Negative slew must still be rejected. */
+    config.iq_slew_a_per_s = -1.0f;
+    assert(!Foc_Init(&controller, &config));
+}
+
 int main(void)
 {
     test_math();
@@ -778,6 +798,7 @@ int main(void)
     test_open_loop_slew();
     test_pwm_and_alignment();
     test_current_closed_loop();
+    test_zero_iq_slew_direct_bypass();
     test_requested_current_above_trip_keeps_actual_phase_protection();
     test_board_rate_current_plants();
     test_saturated_pmsm_id_priority();

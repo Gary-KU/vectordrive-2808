@@ -35,7 +35,7 @@ PARAMETER_SPECS = (
     ParameterSpec(2, 'current_ki', '电流环积分增益', 'current', 'V/A/s', 0.0, 2000.0, 1000.0, 10.0, 'Id 与 Iq 电流 PI 的积分增益；修改后积分状态清零。', False),
     ParameterSpec(3, 'iq_limit', 'Q 轴目标电流上限', 'current', 'A', 0.01, 3.3, 1.0, 0.01, '限制请求 Iq 的绝对值；板端按电机型号校验范围，实际电流仍受独立相过流保护和输出电压约束。', False),
     ParameterSpec(4, 'voltage_limit', 'dq 电压矢量上限', 'current', 'V', 0.1, 5.0, 5.0, 0.1, '限制电流控制输出电压；CAN 开环指令另受 2 V 协议上限约束。', False),
-    ParameterSpec(5, 'iq_slew', '目标电流变化率', 'current', 'A/s', 0.01, 10.0, 1.0, 0.1, '限制目标 Iq 每秒的变化量，影响启动与正反向切换的斜坡。', False),
+    ParameterSpec(5, 'iq_slew', '目标电流变化率', 'current', 'A/s', 0.0, 500.0, 1.0, 0.1, '限制目标 Iq 每秒的变化量（0 表示关闭斜坡直通电流环），影响启动与正反向切换的斜坡。', False),
     ParameterSpec(6, 'speed_kp', '速度环比例增益', 'speed', 'A/(rad/s)', 0.0, 1.0, 0.03, 0.005, '速度外环将机械转速误差换算为目标 Iq 的比例增益。', False),
     ParameterSpec(7, 'speed_ki', '速度环积分增益', 'speed', 'A/rad', 0.0, 10.0, 0.1, 0.01, '速度外环的积分增益；电流模式不会运行速度外环。', False),
     ParameterSpec(8, 'speed_limit', '机械转速上限', 'speed', 'rad/s', 0.1, 30.0, 30.0, 0.1, '限制速度模式的机械转速目标绝对值，单位为弧度每秒。', False),

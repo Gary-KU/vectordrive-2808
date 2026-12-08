@@ -41,9 +41,39 @@
 #define MOTOR_OVERCURRENT_TRIP_A         2.2f
 #endif
 #endif
+/* Second-order critically damped angle-tracking PLL bandwidth (rad/s).
+ * Replaces the legacy 20 ms speed LPF (~8 Hz) with ~32 Hz low-lag tracking
+ * (~5 ms phase lag, zero steady-state velocity lag) while smoothing AS5600
+ * 12-bit quantization noise in the 1 kHz foreground encoder loop. */
+#ifndef MOTOR_SPEED_PLL_BW_RAD_S
+#define MOTOR_SPEED_PLL_BW_RAD_S         200.0f
+#endif
 #define MOTOR_SPEED_FILTER_TAU_S         0.02f
 #define MOTOR_ENCODER_PERIOD_US          1000u
 #define MOTOR_ENCODER_TIMEOUT_US         5000u
+
+/* Wheel-only (2808) 1 kHz foreground momentum Disturbance Observer (DOB) in Iq
+ * units [A]. Cancels lumped static friction & cogging locally with zero CAN
+ * latency and zero ISR overhead. Disabled by default on 4015 hip joints. */
+#ifndef MOTOR_WHEEL_DOB_ENABLE
+#if MOTOR_MODEL == MOTOR_MODEL_2808
+#define MOTOR_WHEEL_DOB_ENABLE           1
+#else
+#define MOTOR_WHEEL_DOB_ENABLE           0
+#endif
+#endif
+#ifndef MOTOR_WHEEL_DOB_BW_RAD_S
+#define MOTOR_WHEEL_DOB_BW_RAD_S         40.0f
+#endif
+#ifndef MOTOR_WHEEL_DOB_INERTIA_A_S2_RAD
+#define MOTOR_WHEEL_DOB_INERTIA_A_S2_RAD 0.0133f
+#endif
+#ifndef MOTOR_WHEEL_DOB_LIMIT_A
+#define MOTOR_WHEEL_DOB_LIMIT_A          0.18f
+#endif
+#ifndef MOTOR_WHEEL_DOB_GAIN
+#define MOTOR_WHEEL_DOB_GAIN             0.85f
+#endif
 
 #define MOTOR_CPU_HZ                     BOARD_CORE_HZ
 #define MOTOR_PWM_HZ                     BOARD_PWM_HZ

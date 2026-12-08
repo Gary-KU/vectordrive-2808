@@ -205,8 +205,9 @@ static bool config_valid(const FocConfig *config)
            positive_bounded(config->iq_limit_a) &&
            positive_bounded(config->overcurrent_trip_a) &&
            /* Request and measured-phase protection are independent. A large
-            * request may voltage-saturate; crossing the trip still faults. */
-           positive_bounded(config->iq_slew_a_per_s) &&
+            * request may voltage-saturate; crossing the trip still faults.
+            * iq_slew_a_per_s == 0 disables the Iq ramp for direct tracking. */
+           nonnegative_bounded(config->iq_slew_a_per_s) &&
            positive_bounded(config->open_voltage_slew_v_per_s) &&
            positive_bounded(config->open_velocity_slew_rad_s2) &&
            positive_bounded(config->open_velocity_limit_rad_s) &&
@@ -578,8 +579,12 @@ bool Foc_Step(FocController *controller, const FocInput *input, FocOutput *outpu
             }
             controller->target_iq_a = controller->speed_iq_a;
         }
-        controller->iq_reference_a = slew_f(controller->iq_reference_a,
-            controller->target_iq_a, config->iq_slew_a_per_s * config->fast_dt_s);
+        if (config->iq_slew_a_per_s > 0.0f) {
+            controller->iq_reference_a = slew_f(controller->iq_reference_a,
+                controller->target_iq_a, config->iq_slew_a_per_s * config->fast_dt_s);
+        } else {
+            controller->iq_reference_a = controller->target_iq_a;
+        }
         error_d = -id;
         error_q = controller->iq_reference_a - iq;
         raw_d = config->current_kp_v_per_a * error_d + controller->integral_d_v;

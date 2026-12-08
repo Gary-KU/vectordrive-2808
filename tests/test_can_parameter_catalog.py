@@ -67,7 +67,7 @@ class ParameterCatalogTests(unittest.TestCase):
     def test_wire_ids_defaults_and_other_ranges_remain_compatible(self):
         expected = ((1, "current_kp", 0, 5, 1), (2, "current_ki", 0, 2000, 1000),
                     (3, "iq_limit", 0.01, 3.3, 1), (4, "voltage_limit", 0.1, 5, 5),
-                    (5, "iq_slew", 0.01, 10, 1), (6, "speed_kp", 0, 1, 0.03),
+                    (5, "iq_slew", 0.0, 500.0, 1), (6, "speed_kp", 0, 1, 0.03),
                     (7, "speed_ki", 0, 10, 0.1), (8, "speed_limit", 0.1, 30, 30),
                     (9, "bus_voltage", 8, 30, 14))
         actual = tuple((p.id, p.name, p.minimum, p.maximum, p.default) for p in catalog.PARAMETER_SPECS)

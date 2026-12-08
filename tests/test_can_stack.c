@@ -361,7 +361,13 @@ int main(void)
         stack_step(10u); request(CAN_OPCODE_IQ,++seq,50,0u);
         CHECK(driver);
     }
+#if MOTOR_WHEEL_DOB_ENABLE
+    /* Stalled wheel under 50 mA command: local 1 kHz DOB boosts Iq within its bounded cap. */
+    CHECK(state().foc.iq_reference_a > 0.05f &&
+          state().foc.iq_reference_a <= 0.050001f + MOTOR_WHEEL_DOB_GAIN * MOTOR_WHEEL_DOB_LIMIT_A);
+#else
     CHECK(state().foc.iq_reference_a <= 0.050001f && state().foc.iq_reference_a > 0.049f);
+#endif
     /* Duplicates arrive continuously, but cannot keep torque alive. */
     for (unsigned n = 0u; n < 11u; ++n) {
         stack_step(10u); request(CAN_OPCODE_IQ,seq,50,0u);
