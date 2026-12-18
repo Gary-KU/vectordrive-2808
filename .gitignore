@@ -1,5 +1,6 @@
 /tmp/
 /build/
+/host/build/
 __pycache__/
 *.py[cod]
 /.venv-can/
