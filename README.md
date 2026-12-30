@@ -176,18 +176,33 @@ openocd -f interface/cmsis-dap.cfg -c "transport select swd; set CPUTAPID 0x2ba0
 
 ## 七、硬件工程与实物展示
 
-四层驱动板（嘉立创 EDA 工程：[hardware/new_back_foc_small.epro2](hardware/new_back_foc_small.epro2)，原理图：[SCH_SimpleFOC103_2026-10-24.pdf](SCH_SimpleFOC103_2026-10-24.pdf)）：MP2359 Buck 5 V、SPX3819 3.3 V、DRV8313 驱动、INA181A2 + 10 mΩ 双路 U/W 低侧电流采样；主控兼容原位焊接 **GD32C103CBT6**（LQFP48）。
+[嘉立创 EDA 四层板工程](hardware/new_back_foc_small.epro2) · [原理图 PDF](hardware/VectorDrive_GD32C103.pdf) · [PCB 装配与钻孔图](hardware/PCB_GD32C103.pdf) · [原理图 BOM](hardware/BOM.csv)
+
+U3 采用 **GD32C103CBT6**（LQFP48），U1 采用 **TJA1051T/3,118**（C58988）。U1 的 3 脚接 5 V，5 脚 VIO 接 3.3 V，C28 为 100 nF 去耦。采购时请保留 `/3` 后缀。电源采用 MP2359 和 SPX3819，电机驱动采用 DRV8313，保留 INA181A2 双路电流采样和 AS5600 编码器。
+
+两只 JST SH 接口均为 1 mm 间距卧贴侧插。下表按 PCB 引脚编号排列，RX 和 TX 以电机板为准。
+
+| 接口 | 型号 | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| CN2 串口 | SM03B-SRSS-TB(LF)(SN) · C160403 | RX / PA10 | TX / PA9 | GND | — |
+| CN3 烧录 | SM04B-SRSS-TB(LF)(SN) · C160404 | 3.3 V | SWDIO / PA13 | SWCLK / PA14 | GND |
+
+CN2 由两针改为三针，需更换线束。使用 3.3 V 串口适配器，TX 接板端 RX，RX 接板端 TX，并连接公共地。
+
+CN1 和 J2 沿用原工程的“不加入 BOM”设置，装配图上标有红叉，备料时请单独核对这两个接口。
+
+本版通过嘉立创 EDA 严格 DRC 和原理图与 PCB 网表核对。打样前请核实机壳侧向插拔空间。下方实拍和既有台架数据来自早期版本，本版尚未完成实板测试。
 
 <img src="docs/images/board-motor-assembly.jpg" alt="VectorDrive 驱动板与电机装配实拍" width="600">
 
 <details>
-<summary>展开 PCB 铜层视图与原理图预览</summary>
+<summary>展开 PCB 装配图、位号图与原理图预览</summary>
 
-| 视图 1 | 视图 2 |
+| 顶面装配图 | 底面装配图 |
 |---|---|
-| ![PCB 视图 1](docs/images/pcb-view-1.png) | ![PCB 视图 2](docs/images/pcb-view-2.png) |
-| **视图 3** | **视图 4** |
-| ![PCB 视图 3](docs/images/pcb-view-3.png) | ![PCB 视图 4](docs/images/pcb-view-4.png) |
+| ![PCB 顶面装配图](docs/images/pcb-view-1.png) | ![PCB 底面装配图](docs/images/pcb-view-2.png) |
+| **顶面位号图** | **底面位号图** |
+| ![PCB 顶面位号图](docs/images/pcb-view-3.png) | ![PCB 底面位号图](docs/images/pcb-view-4.png) |
 
 ![原理图预览](docs/images/schematic.webp)
 
